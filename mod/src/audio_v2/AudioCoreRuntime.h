@@ -310,6 +310,7 @@ private:
         std::unique_lock<std::mutex> lock_;
     };
     void TryBindGraphLocked() noexcept;
+    void TryBindLateDecoderLocked() noexcept;
     void TryActivateLocked() noexcept;
     void TryResumePausedSinkLocked(bool requireFreshProducer = false) noexcept;
     void ExtendSeekQuietPeriodLocked() noexcept;
@@ -367,6 +368,18 @@ private:
     std::atomic<bool> nativeGraphHandoffPending_{};
     void* graphUnit_{};
     void* graphOutputUnit_{};
+    // First Play can initialize an unresolved graph (often from a discarded
+    // AAC probe) and start only its parent. Apple later registers the real
+    // ALAC decoder without repeating Initialize or Start. Remember that
+    // parent and the exact late cookie handle until the decoder registers.
+    struct LateDecoder final {
+        void* parent{};
+        std::uint64_t lastRegistration{};
+        void* cookieConverter{};
+        std::uint32_t cookieBits{};
+        std::uint32_t cookieRate{};
+        std::uint32_t cookieChannels{};
+    } lateDecoder_{};
     void* graphConverter_{};
     std::uint32_t graphRate_{};
     std::uint32_t graphChannels_{};

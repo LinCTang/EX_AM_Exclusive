@@ -301,6 +301,8 @@ public:
         return true;
     }
 
+    std::uint64_t LatestRegistrationId() const noexcept { return nextRegistrationId_; }
+
     void Unbind(void* converter) noexcept {
         if (auto* slot = FindSlot(converter)) {
             slot->bound.store(false, std::memory_order_release);

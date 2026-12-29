@@ -532,6 +532,11 @@ void AudioCoreRuntime::OnConverterCreated(void* converter,
     // invalidates the request before a reused address can be registered again.
     ControlScope lock(*this);
     if (!UiEnabled() || !registry_.Register(registration, descriptorRefresh)) return;
+    if (converter == lateDecoder_.cookieConverter &&
+        (!descriptorRefresh || source.sampleRate != lateDecoder_.cookieRate ||
+         source.channelsPerFrame != lateDecoder_.cookieChannels)) {
+        lateDecoder_.cookieConverter = nullptr;
+    }
     if (pendingGraphBind_.converter == converter) {
         pendingGraphBind_.observationId = observationId;
         ConverterRegistrationSnapshot refreshed{};
@@ -544,10 +549,24 @@ void AudioCoreRuntime::OnConverterCreated(void* converter,
     const auto pendingChannels = pendingCompressedChannels_.load(std::memory_order_acquire);
     const auto pendingBits = pendingCompressedBits_.load(std::memory_order_acquire);
     if (source.formatId == kAlac || source.formatId == kQlac) {
-        if (pendingRate == destination.sampleRate && pendingChannels == destination.channelsPerFrame &&
+        if (converter == lateDecoder_.cookieConverter) {
+            TryBindLateDecoderLocked();
+        } else if (pendingRate == destination.sampleRate && pendingChannels == destination.channelsPerFrame &&
             IsSupportedSourceDepth(static_cast<std::uint16_t>(pendingBits))) {
             registry_.UpdateSourcePrecision(converter, pendingBits, pendingRate, pendingChannels);
         }
+    }
+    // ALAC/QLAC playback can register the decoder only after Apple already
+    // started the graph and set the decoder cookie. OnConverterSourcePrecision
+    // then ran before this registration existed, so there was no converter to
+    // bind. Adopt the just-registered converter (and the precision captured
+    // above) now instead of waiting for a seek/skip to rebuild the graph.
+    if (!graphBound_ && !graphConverter_ && graphUnit_ &&
+        graphRate_ == captureRate && graphChannels_ == captureChannels) {
+        graphConverter_ = converter;
+        graphSourceBits_ = static_cast<std::uint32_t>(mappingSourceBits);
+        TryBindGraphLocked();
+        Wake();
     }
 }
 
@@ -577,9 +596,23 @@ void AudioCoreRuntime::OnConverterSourcePrecision(void* converter,
                                                   std::uint32_t sampleRate,
                                                   std::uint32_t channels) noexcept {
     if (!UiEnabled()) return;
+    ControlScope lock(*this);
     pendingCompressedRate_.store(sampleRate, std::memory_order_release);
     pendingCompressedChannels_.store(channels, std::memory_order_release);
     pendingCompressedBits_.store(sourceBitDepth, std::memory_order_release);
+    if (lateDecoder_.parent && channels == graphChannels_ &&
+        sampleRate >= 8000 && sampleRate <= 768000 &&
+        IsSupportedSourceDepth(static_cast<std::uint16_t>(sourceBitDepth))) {
+        // First Play: the graph was initialized from a discarded AAC/48 kHz
+        // probe, but the real ALAC cookie belongs to a different rate. Keep
+        // the exact decoder handle; the graph will adopt this rate on bind.
+        lateDecoder_.cookieConverter = converter;
+        lateDecoder_.cookieBits = sourceBitDepth;
+        lateDecoder_.cookieRate = sampleRate;
+        lateDecoder_.cookieChannels = channels;
+        TryBindLateDecoderLocked();
+        return;
+    }
     void* matchedConverter = nullptr;
     const bool direct = registry_.UpdateSourcePrecision(
         converter, sourceBitDepth, sampleRate, channels);
@@ -589,7 +622,6 @@ void AudioCoreRuntime::OnConverterSourcePrecision(void* converter,
     } else {
         matchedConverter = converter;
     }
-    ControlScope lock(*this);
     if (!graphConverter_ && graphUnit_ && graphRate_ == sampleRate &&
         graphChannels_ == channels) {
         void* candidate = matchedConverter;
@@ -728,6 +760,7 @@ void AudioCoreRuntime::RequestLocalSuccessorBind(void* converter) noexcept {
 void AudioCoreRuntime::OnConverterDisposed(void* converter) noexcept {
     if (!UiEnabled() || !converter) return;
     ControlScope lock(*this);
+    if (converter == lateDecoder_.cookieConverter) lateDecoder_.cookieConverter = nullptr;
     registry_.Retire(converter);
     if (boundConverter_.load(std::memory_order_acquire) == converter &&
         RetireDirectSelectionLocked()) {
@@ -869,6 +902,40 @@ bool AudioCoreRuntime::PromotePendingPcmLocked(void* converter) noexcept {
     return good;
 }
 
+void AudioCoreRuntime::TryBindLateDecoderLocked() noexcept {
+    const auto decoder = lateDecoder_.cookieConverter;
+    if (!decoder || !graphStarted_ || graphBound_ || graphConverter_ ||
+        !graphUnit_ || pendingGraphBind_.converter || seekFence_ ||
+        endOfStreamDrainPending_ || streamingProducerDrainPending_) return;
+    ConverterRegistrationSnapshot live{};
+    void* unique{};
+    std::uint32_t bits{};
+    if (!registry_.Snapshot(decoder, live) ||
+        live.registrationId <= lateDecoder_.lastRegistration ||
+        !live.registration.observationId ||
+        (live.registration.encodedFormat != kAlac && live.registration.encodedFormat != kQlac) ||
+        live.registration.outputFormat.sampleRate != lateDecoder_.cookieRate ||
+        live.registration.outputFormat.channels != lateDecoder_.cookieChannels ||
+        !registry_.FindCandidateAnyPrecision(lateDecoder_.cookieRate, lateDecoder_.cookieChannels,
+                                              0, unique, bits) ||
+        unique != decoder || (bits && bits != lateDecoder_.cookieBits) ||
+        !registry_.UpdateSourcePrecision(decoder, lateDecoder_.cookieBits,
+                                         lateDecoder_.cookieRate, lateDecoder_.cookieChannels)) {
+        return;
+    }
+    // The first graph was built from a discarded AAC/48 kHz probe and has not
+    // been reinitialized. Adopt the rate of the real ALAC decoder instead of
+    // requiring the initial graph format to equal the decoder format.
+    graphConverter_ = decoder;
+    graphSourceBits_ = lateDecoder_.cookieBits;
+    graphObservationId_ = live.registration.observationId;
+    graphRate_ = lateDecoder_.cookieRate;
+    graphChannels_ = lateDecoder_.cookieChannels;
+    lateDecoder_ = {};
+    TryBindGraphLocked();
+    Wake();
+}
+
 void AudioCoreRuntime::OnAudioUnitInitialized(void* unit, void* candidateConverter,
                                                std::uint32_t sampleRate,
                                                std::uint32_t channels,
@@ -906,6 +973,18 @@ void AudioCoreRuntime::OnAudioUnitInitialized(void* unit, void* candidateConvert
     const bool graphIdentityChanged =
         graphUnit_ != unit || graphConverter_ != candidateConverter;
     if (graphIdentityChanged) (void)RetireDirectSelectionLocked();
+    // First Play can initialize a parent from a discarded AAC probe, then
+    // initialize an unresolved child and start only that parent. Apple later
+    // registers the real ALAC decoder without repeating Initialize or Start.
+    lateDecoder_ = {};
+    if (!candidateConverter && !sourceBitDepth && !observationId &&
+        sampleRate >= 8000 && sampleRate <= 768000 && channels == 2 &&
+        graphUnit_ && graphUnit_ != unit && graphObservationId_ &&
+        !graphStarted_ && !graphConverter_ && !graphBound_ &&
+        !pendingGraphBind_.converter && !endOfStreamDrainPending_ &&
+        !streamingProducerDrainPending_ && !seekFence_) {
+        lateDecoder_ = {graphUnit_, registry_.LatestRegistrationId()};
+    }
     pendingGraphBind_ = {};
     if (pendingDeferredConverter_.load(std::memory_order_acquire) &&
         pendingDeferredConverter_.load(std::memory_order_acquire) != candidateConverter) {
@@ -943,15 +1022,19 @@ void AudioCoreRuntime::OnAudioUnitStarted(void* unit) noexcept {
     if (graphUnit_ == unit) {
         graphStarted_ = true;
         TryBindGraphLocked();
-    } else if ((graphBound_ || pendingGraphBind_.converter) && graphUnit_ && unit) {
+    } else if ((graphBound_ || pendingGraphBind_.converter || unit == lateDecoder_.parent) &&
+               graphUnit_ && unit) {
         // Apple starts the hardware-output parent AudioUnit (for example
         // auou/7820) after initializing the child graph AudioUnit that owns
         // the P0 converter (7823). The child identity is already fixed by
         // the stream-format commit and bound converter, so this first parent
-        // start is the graph-start edge for activation purposes.
+        // start is the graph-start edge for activation purposes. Before the
+        // first decoder is bound, only the parent recorded immediately before
+        // this unresolved child can start it.
         graphStarted_ = true;
         graphOutputUnit_ = unit;
     }
+    if (lateDecoder_.parent) TryBindLateDecoderLocked();
     if (!userPauseIntent_) TryResumePausedSinkLocked();
     Wake();
 }
@@ -960,6 +1043,8 @@ void AudioCoreRuntime::OnAudioUnitStopped(void* unit) noexcept {
     if (!UiEnabled()) return;
     if (nativeGraphHandoffPending_.load(std::memory_order_acquire)) return;
     ControlScope lock(*this);
+    if ((unit == lateDecoder_.parent || unit == graphUnit_) &&
+        !graphControlPending_ && !graphPaused_ && !userPauseIntent_) lateDecoder_ = {};
     // A late Stop from an older graph must not arm a drain on the successor.
     if (graphUnit_ != unit && graphOutputUnit_ != unit) return;
     ExtendSeekQuietPeriodLocked();
@@ -1012,6 +1097,7 @@ void AudioCoreRuntime::OnAudioUnitStopped(void* unit) noexcept {
 void AudioCoreRuntime::OnAudioUnitUninitialized(void* unit) noexcept {
     if (!UiEnabled()) return;
     ControlScope lock(*this);
+    if (unit == lateDecoder_.parent || unit == graphUnit_) lateDecoder_ = {};
     ExtendSeekQuietPeriodLocked();
     if (graphUnit_ != unit) return;
     (void)RetireDirectSelectionLocked();
@@ -1474,6 +1560,12 @@ DWORD AudioCoreRuntime::WorkerMain() noexcept {
                                                            std::memory_order_release);
                     }
                 }
+                // A late converter registration or a transient producer lease
+                // can leave the graph bound candidate ready but not yet bound.
+                // Retry here; TryBindGraphLocked() is only called from event
+                // callbacks otherwise, which forced a seek/skip to get going.
+                if (!graphBound_ && graphConverter_ && !pendingCaptureOwner_)
+                    TryBindGraphLocked();
             }
             if (resumePrebufferPending_) TryResumePausedSinkLocked();
             TryActivateLocked();
@@ -2055,6 +2147,7 @@ void AudioCoreRuntime::TryBindPendingGraphLocked() noexcept {
 }
 
 void AudioCoreRuntime::RetireCaptureLocked(bool keepGraph, bool keepPendingCapture) noexcept {
+    lateDecoder_ = {};
     resumePrebufferPending_ = false;
     resumeProducerPending_ = false;
     resumeProducerFrames_ = 0;

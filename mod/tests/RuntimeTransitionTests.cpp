@@ -177,6 +177,60 @@ void MissingAsioDoesNotFallBackAndCanRecover() {
     playback.WaitForSecond();
 }
 
+void LateConverterRegistrationActivatesWithoutSeek() {
+    Playback playback;
+    // Apple first starts the hardware-output parent AudioUnit, then creates
+    // the ALAC decoder. A parent probe can precede an unresolved child init;
+    // the cookie precision then arrives before the decoder is registered.
+    // This was the real startup ordering that left the graph unbound until
+    // the user sought or skipped.
+    playback.runtime.OnAudioUnitInitialized(
+        &playback.secondUnit, nullptr, 44100, 2, 32, 2);
+    playback.runtime.OnAudioUnitInitialized(
+        &playback.firstUnit, nullptr, 48000, 2, 0, 0);
+    playback.runtime.OnAudioUnitStarted(&playback.secondUnit);
+    playback.runtime.OnNativeClientInitialized(
+        &playback.client, L"native-endpoint", AUDCLNT_SHAREMODE_SHARED, 0, nullptr, S_OK);
+    playback.runtime.OnNativeClientStarted(&playback.client, S_OK);
+    playback.runtime.OnConverterSourcePrecision(&playback.firstConverter, 24, 48000, 2);
+    playback.runtime.OnConverterCreated(
+        &playback.firstConverter, playback.source, playback.destination, 6, true);
+    playback.Feed(&playback.firstConverter);
+    WaitFor([&] { return playback.activeConverter.load() == &playback.firstConverter; },
+            "late-registered converter did not activate without a seek");
+    Require(playback.runtime.Stats().coordinator.capturedFrames == 4800,
+            "startup PCM was lost");
+}
+
+void LateHighRateDecoderReplacesProbeRate() {
+    Playback playback;
+    playback.runtime.OnAudioUnitInitialized(
+        &playback.secondUnit, nullptr, 44100, 2, 32, 2);
+    playback.runtime.OnAudioUnitInitialized(
+        &playback.firstUnit, nullptr, 48000, 2, 0, 0);
+    playback.runtime.OnAudioUnitStarted(&playback.secondUnit);
+    playback.runtime.OnNativeClientInitialized(
+        &playback.client, L"native-endpoint", AUDCLNT_SHAREMODE_SHARED, 0, nullptr, S_OK);
+    playback.runtime.OnNativeClientStarted(&playback.client, S_OK);
+    auto source = playback.source;
+    source.sampleRate = 96000;
+    auto destination = playback.destination;
+    destination.sampleRate = 96000;
+    // The graph probe was 48 kHz; the real ALAC decoder/cookie is 96 kHz and
+    // arrives before the decoder is registered.
+    playback.runtime.OnConverterSourcePrecision(&playback.firstConverter, 24, 96000, 2);
+    playback.runtime.OnConverterCreated(
+        &playback.firstConverter, source, destination, 7, true);
+    std::vector<float> samples(9600 * 2, 0.25f);
+    ApplePcmBufferView buffer{2, static_cast<std::uint32_t>(samples.size() * sizeof(float)),
+                              samples.data()};
+    ApplePcmBufferListView list{1, &buffer};
+    Require(playback.runtime.OnPcmOutput(&playback.firstConverter, destination, list, 9600),
+            "high-rate startup PCM rejected");
+    WaitFor([&] { return playback.activeConverter.load() == &playback.firstConverter; },
+            "late high-rate decoder did not replace the 48 kHz probe graph");
+}
+
 }
 
 int main() {
@@ -189,6 +243,8 @@ int main() {
         {"device selection", DeviceSelectionAppliesToNextGeneration},
         {"device protocol", ProtocolRejectsUnterminatedDevice},
         {"ASIO missing driver and WASAPI recovery", MissingAsioDoesNotFallBackAndCanRecover},
+        {"late converter registration activates without seek", LateConverterRegistrationActivatesWithoutSeek},
+        {"late high-rate decoder replaces probe rate", LateHighRateDecoderReplacesProbeRate},
     };
     unsigned failures{};
     for (const auto& test : cases) {

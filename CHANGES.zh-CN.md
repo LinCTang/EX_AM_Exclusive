@@ -74,3 +74,18 @@ ctest --test-dir build -C Release --output-on-failure
 - 本地构建、安装器帮助、版本资源及 GitHub Actions 产物均使用 `EX_AM_Exclusive.exe`。
 - GitHub Actions 除编译和安装器资源校验外，还运行运行时及 ASIO 回归测试。
 - 中英文 README 明确列出相对上游的新增内容、使用方法、验证范围与上游来源。
+
+## LinCTang fork：首次播放迟到无损解码器修复
+
+首次启动 Apple Music 并点击播放后，有时时间线开始前进但 AMExclusive 一直显示“等待播放”，必须拖动一次进度条或切歌后才能连接 ASIO 设备。日志表明，Apple 会先根据一次被丢弃的 AAC/48 kHz 探测建立临时 AudioUnit 图并只启动父 AudioUnit；真正的 ALAC 解码器（可能是 48 kHz，也可能是更高的 96 kHz）在之后才注册，并按该解码器输出格式设置 AudioUnit，而不再重复 Initialize/Start。原实现只在初始化时查找候选解码器，错过这个迟到的解码器后不会再次绑定，直到 seek/切歌触发 Apple 重建图。
+
+本 fork 在 `AudioCoreRuntime` 中移植并扩展了迟到无损解码器处理：
+
+- 记录“由探测建立的未解析子图”及其已启动的父 AudioUnit；仅在尚无绑定、尚无 pending/drain、且不在 seekFence 中时启用。
+- 在 `OnConverterSourcePrecision` 和 `OnConverterCreated`/`OnConverterDisposed` 中保留或清理确切的迟到解码器句柄与 precision；解码器注册后校验其唯一性和 registrationId，再执行绑定。
+- 与上游 late-decoder 方案相比，额外允许探测图采样率（48 kHz）与真实 ALAC 解码器/输出采样率（96 kHz）不同：绑定后采用真实解码器输出采样率作为图和 ASIO 输出采样率。
+- `OnAudioUnitStarted` 只有在识别到记录的父 AudioUnit 时才将其视为当前图的启动边；Stop/Uninitialize/Retire 时清理该状态。工作线程会在瞬时失败后重试绑定。
+
+验证：新增“迟到的解码器无需 seek 自动激活”和“96 kHz 迟到解码器替换 48 kHz 探测图”两个回归用例；`am_exclusive_runtime_tests` 全部通过，ASIO sink 回归测试通过。实机首次播放日志中，`ALAC 24-bit/48 kHz` 被发现后约 1 秒进入 `exclusive sink active`（`ASIO · 32-bit / 48 kHz`，无 resample、无 depth reduction），期间没有任何 seek/skip 意图；用户确认无需拖动进度条或切歌即出声。
+
+该更新不改变 WASAPI 输出、ASIO 设备选择或原有切歌逻辑；原始项目 AntiOblivionis/AMExclusive 与 Lauk1z/EX_AM_Exclusive 的署名和 MIT 许可以上各节为准。
