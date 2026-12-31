@@ -8,21 +8,28 @@
 
 [中文](README.zh-CN.md)
 
-[Download EX_AM_Exclusive.exe](https://github.com/Lauk1z/EX_AM_Exclusive/releases/latest/download/EX_AM_Exclusive.exe) · [Releases](https://github.com/Lauk1z/EX_AM_Exclusive/releases) · [Build workflow](https://github.com/Lauk1z/EX_AM_Exclusive/actions/workflows/build-setup.yml)
+[Download EX_AM_Exclusive.exe](https://github.com/LinCTang/EX_AM_Exclusive/releases/latest/download/EX_AM_Exclusive.exe) · [Releases](https://github.com/LinCTang/EX_AM_Exclusive/releases) · [Build workflow](https://github.com/LinCTang/EX_AM_Exclusive/actions/workflows/build-setup.yml)
 
 [Upstream AMExclusive](https://github.com/AntiOblivionis/AMExclusive) · [Fork changes](CHANGES.zh-CN.md) · [Upstream documentation](https://amexclusive.tgwgroup.ltd/en/docs/)
 
 ## Description
 
-EX_AM_Exclusive is a fork of [AntiOblivionis/AMExclusive](https://github.com/AntiOblivionis/AMExclusive), based on upstream commit `4e89a00`. It retains the original WASAPI exclusive output and highest-quality audio policy, and adds selectable output devices, an ASIO backend, and fixes for silent playback after manual track changes. The original project and its contributors remain credited under the MIT license.
+EX_AM_Exclusive is a fork of [AntiOblivionis/AMExclusive](https://github.com/AntiOblivionis/AMExclusive), based on upstream commit `4e89a00`. The [Lauk1z/EX_AM_Exclusive](https://github.com/Lauk1z/EX_AM_Exclusive) fork adds selectable output devices, an ASIO backend, and fixes for silent playback after manual track changes. This [LinCTang fork](https://github.com/LinCTang/EX_AM_Exclusive) builds on Lauk1z's v0.2.0 and fixes first-play ASIO connection when the lossless decoder arrives after the probe graph. The original project and its contributors remain credited under the MIT license.
 
-## Added in This Fork
+## Changes in EX_AM_Exclusive
+
+From [Lauk1z/EX_AM_Exclusive](https://github.com/Lauk1z/EX_AM_Exclusive) v0.2.0:
 
 - **In-app output selection:** choose a WASAPI endpoint or follow the system default without changing Windows settings. Device preferences survive restarts and upgrades.
 - **ASIO output:** select a registered 64-bit driver, route left/right output channels, open its control panel, and negotiate supported sample rates and buffer sizes. ASIO access by other applications depends on the driver.
 - **Manual track-change fixes:** preserve the successor's queued PCM when skip notifications arrive late, and keep confirmed selection valid for the old track's generation during slow transitions.
 - **Explicit failure handling:** missing drivers/devices, reset notifications and stalled callbacks report errors instead of silently switching backends.
-- **Validation:** 8 runtime tests and 9 ASIO sink tests pass, along with installer payload verification. The requester reports all their tests passed; hardware model, driver version and test coverage were not supplied, so this is not a universal compatibility claim.
+
+Added by the [LinCTang fork](https://github.com/LinCTang/EX_AM_Exclusive) v0.2.1:
+
+- **First-play ASIO connection:** bind a late-arriving lossless decoder without requiring a seek or track change. The decoder may register after Apple has already started a temporary probe AudioUnit graph.
+- **High-rate late decoders:** accept a real decoder whose sample rate differs from the probe graph, for example replacing a 48 kHz probe with a 96 kHz ALAC decoder and using the decoder's rate for ASIO output.
+- **Validation:** 10 runtime tests, including late-decoder activation and 96 kHz probe-graph replacement, and 9 ASIO sink tests pass, along with installer payload verification. In the LinCTang fork's first-play test, ASIO became active without seek/skip and driver telemetry reported `glitches=0` and `underruns=0`. The upstream requester also reported all tests passed; hardware model, driver version and test coverage were not supplied, so this is not a universal compatibility claim.
 
 The installer is named **`EX_AM_Exclusive.exe`**. Internal component names and the existing `AMExclusive` installation directory are retained for upgrade compatibility. Output changes apply when the next song opens.
 
@@ -34,7 +41,7 @@ The installer is named **`EX_AM_Exclusive.exe`**. Internal component names and t
 - Apple Music for Windows file version `1.7.0.155`
 - Verified package/framework build `1.1792.39682.0` x64
 
-The versions above are the upstream's documented test environment. This fork was built and its settings UI checked with Apple Music `1.7.0.156` / package `1.1792.39941.0` on Windows 11 x64. The requester subsequently reported all tests passed on their setup. Other combinations remain unverified.
+The versions above are the upstream's documented test environment. The Lauk1z fork was built and its settings UI checked with Apple Music `1.7.0.156` / package `1.1792.39941.0` on Windows 11 x64. The LinCTang fork's first-play fix was verified on Windows 11 x64 with Apple Music `1.7.3.59` / package `1.1795.15106.0`. Other combinations remain unverified.
 
 ## Features
 

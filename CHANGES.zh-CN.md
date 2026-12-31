@@ -71,6 +71,7 @@ ctest --test-dir build -C Release --output-on-failure
 ## 发布名称与构建
 
 - 对外项目名称为 `EX_AM_Exclusive`，首个改版版本为 `0.2.0`。
+- LinCTang fork 在 `0.2.0` 基础上发布 `0.2.1`，包含上述首次播放迟到无损解码器修复，并保留原有安装路径、配置和升级方式。
 - 本地构建、安装器帮助、版本资源及 GitHub Actions 产物均使用 `EX_AM_Exclusive.exe`。
 - GitHub Actions 除编译和安装器资源校验外，还运行运行时及 ASIO 回归测试。
 - 中英文 README 明确列出相对上游的新增内容、使用方法、验证范围与上游来源。

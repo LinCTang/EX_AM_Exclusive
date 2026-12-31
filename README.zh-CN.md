@@ -8,21 +8,28 @@
 
 [English](README.md)
 
-[下载安装包 EX_AM_Exclusive.exe](https://github.com/Lauk1z/EX_AM_Exclusive/releases/latest/download/EX_AM_Exclusive.exe) · [版本发布](https://github.com/Lauk1z/EX_AM_Exclusive/releases) · [在线构建](https://github.com/Lauk1z/EX_AM_Exclusive/actions/workflows/build-setup.yml)
+[下载安装包 EX_AM_Exclusive.exe](https://github.com/LinCTang/EX_AM_Exclusive/releases/latest/download/EX_AM_Exclusive.exe) · [版本发布](https://github.com/LinCTang/EX_AM_Exclusive/releases) · [在线构建](https://github.com/LinCTang/EX_AM_Exclusive/actions/workflows/build-setup.yml)
 
 [原项目 AMExclusive](https://github.com/AntiOblivionis/AMExclusive) · [改版说明](CHANGES.zh-CN.md) · [原项目使用文档](https://amexclusive.tgwgroup.ltd/zh/docs/)
 
 ## 描述
 
-EX_AM_Exclusive 是基于 [AntiOblivionis/AMExclusive](https://github.com/AntiOblivionis/AMExclusive) 上游提交 `4e89a00` 的改版。在保留 WASAPI 独占输出、强制最高音质等原有能力的基础上，加入软件内输出设备选择、ASIO 后端，并修复手动切歌后播放进度正常但没有声音的两处状态竞态。保留原项目及贡献者署名，沿用 MIT 许可证。
+EX_AM_Exclusive 是基于 [AntiOblivionis/AMExclusive](https://github.com/AntiOblivionis/AMExclusive) 上游提交 `4e89a00` 的改版。[Lauk1z/EX_AM_Exclusive](https://github.com/Lauk1z/EX_AM_Exclusive) 在保留 WASAPI 独占输出、强制最高音质等原有能力的基础上，加入软件内输出设备选择、ASIO 后端，并修复手动切歌后播放进度正常但没有声音的两处状态竞态。本 [LinCTang fork](https://github.com/LinCTang/EX_AM_Exclusive) 基于 Lauk1z 的 v0.2.0，修复了无损解码器晚于探测图注册时首次播放无法自动连接 ASIO 的问题。原项目及贡献者署名保留，沿用 MIT 许可证。
 
-## 本改版新增内容
+## EX_AM_Exclusive 的改动
+
+来自 [Lauk1z/EX_AM_Exclusive](https://github.com/Lauk1z/EX_AM_Exclusive) v0.2.0：
 
 - **软件内选择输出设备**：选择指定 WASAPI 端点或跟随系统默认，无需更改 Windows 输出设置；重启和升级后保留选择。
 - **ASIO 直接输出**：选择已安装的 64 位 ASIO 驱动、配置左右输出通道、打开厂商控制面板，支持采样率与缓冲区协商。设备是否排斥其他应用由驱动决定。
 - **手动切歌无声修复**：延迟切歌通知不再清除已建立的新歌曲及其 PCM 缓存；加载较慢时，已确认的选曲操作不会因短时间窗口到期而丢失。
 - **输出异常明确反馈**：驱动缺失、设备不可用、驱动重置、回调或时钟停滞时报告错误，不悄悄回退到其他输出后端。
-- **验证结果**：8 项运行时测试、9 项 ASIO 测试及安装器资源校验通过。使用者反馈“测试全部通过”；尚未提供硬件型号、驱动版本和具体覆盖范围，因此不代表所有设备组合均已验证。
+
+由 [LinCTang fork](https://github.com/LinCTang/EX_AM_Exclusive) v0.2.1 新增：
+
+- **首次播放自动连接 ASIO**：无需拖动进度条或切歌，自动绑定晚到的无损解码器。Apple 可能先按被丢弃的探测格式启动临时 AudioUnit 图，真正的解码器随后才注册。
+- **支持高采样率晚到解码器**：真实解码器采样率与探测图不同时也可绑定，例如用 96 kHz ALAC 解码器替换 48 kHz 探测图，并以解码器采样率作为 ASIO 输出采样率。
+- **验证结果**：10 项运行时测试（含晚到解码器激活和 96 kHz 探测图替换）与 9 项 ASIO sink 测试全部通过，安装器内嵌资源校验通过。LinCTang fork 的首次播放实机测试中，ASIO 在没有任何 seek/skip 的情况下激活，驱动遥测为 `glitches=0`、`underruns=0`。原改版使用者亦反馈测试全部通过；其硬件型号、驱动版本和覆盖范围未知，因此不代表所有设备组合均已验证。
 
 安装包统一命名为 **`EX_AM_Exclusive.exe`**。为兼容原有安装和升级，内部组件名称及 `AMExclusive` 安装目录保留。输出设置在下次打开歌曲时生效。
 
@@ -34,7 +41,7 @@ EX_AM_Exclusive 是基于 [AntiOblivionis/AMExclusive](https://github.com/AntiOb
 - Windows 版 Apple Music 文件版本 `1.7.0.155`
 - 已验证包/框架版本 `1.1792.39682.0` x64
 
-以上为原项目记录的测试环境。本改版在 Windows 11 x64、Apple Music `1.7.0.156`（包 `1.1792.39941.0`）上完成编译及设置界面验证，随后收到使用者全部测试通过的反馈。其他版本与硬件组合仍需自行验证。
+以上为原项目记录的测试环境。Lauk1z 改版在 Windows 11 x64、Apple Music `1.7.0.156`（包 `1.1792.39941.0`）上完成编译及设置界面验证，随后收到使用者全部测试通过的反馈。LinCTang fork 的首次播放修复在 Windows 11 x64、Apple Music `1.7.3.59`（包 `1.1795.15106.0`）上完成实机验证。其他版本与硬件组合仍需自行验证。
 
 ## 特性
 
